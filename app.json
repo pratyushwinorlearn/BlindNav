@@ -7,7 +7,7 @@
     "icon": "./assets/images/icon.png",
     "scheme": "blindnavapp",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": true,
+    "newArchEnabled": false,
     "ios": {
       "supportsTablet": true
     },
@@ -19,7 +19,18 @@
         "monochromeImage": "./assets/images/android-icon-monochrome.png"
       },
       "edgeToEdgeEnabled": true,
-      "predictiveBackGestureEnabled": false
+      "predictiveBackGestureEnabled": false,
+      "permissions": [
+        "ACCESS_FINE_LOCATION",
+        "ACCESS_COARSE_LOCATION",
+        "ACCESS_WIFI_STATE",
+        "CHANGE_WIFI_STATE",
+        "CHANGE_NETWORK_STATE",
+        "ACTIVITY_RECOGNITION",
+        "RECORD_AUDIO",
+        "CAMERA"
+      ],
+      "package": "com.anonymous.BlindNavApp"
     },
     "web": {
       "output": "static",
@@ -27,6 +38,16 @@
     },
     "plugins": [
       "expo-router",
+      "expo-location",
+      [
+        "expo-build-properties",
+        {
+          "android": {
+            "useAndroidX": true,
+            "enableJetifier": true
+          }
+        }
+      ],
       [
         "expo-splash-screen",
         {
@@ -37,6 +58,12 @@
           "dark": {
             "backgroundColor": "#000000"
           }
+        }
+      ],
+      [
+        "react-native-vision-camera",
+        {
+          "cameraPermissionText": "Allow BlindNavApp to use the camera to detect obstacles."
         }
       ]
     ],
