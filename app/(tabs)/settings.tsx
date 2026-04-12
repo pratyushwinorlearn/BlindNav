@@ -1,5 +1,7 @@
 import { loadData, saveData, StorageData } from '@/src/storage';
+import * as Haptics from 'expo-haptics';
 import { useFocusEffect } from 'expo-router';
+import * as Speech from 'expo-speech';
 import React, { useCallback, useState } from 'react';
 import { Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
 
@@ -9,184 +11,219 @@ export default function SettingsScreen() {
   useFocusEffect(
     useCallback(() => {
       loadData().then(setData);
+      setTimeout(() => {
+        Speech.speak(
+          'Settings screen. ' +
+          'Here you can manage your fingerprint data, ' +
+          'adjust step calibration, ' +
+          'and delete individual location labels.'
+        );
+      }, 500);
     }, [])
   );
 
   const handleClearData = () => {
-    Alert.alert('Clear Data', 'Are you sure you want to delete all fingerprints?', [
-      { text: 'Cancel', style: 'cancel' },
+    Speech.speak('Are you sure you want to delete all fingerprints? This cannot be undone.');
+    Alert.alert('Clear All Data', 'Delete all fingerprints for this venue?', [
+      { text: 'Cancel', style: 'cancel', onPress: () => Speech.speak('Cancelled.') },
       {
-        text: 'Clear All',
-        style: 'destructive',
+        text: 'Delete All', style: 'destructive',
         onPress: async () => {
           if (data) {
-            const newData = { ...data, fingerprints: [] };
-            await saveData(newData);
-            setData(newData);
-            Alert.alert('Cleared', 'All fingerprints deleted.');
+            await saveData({ ...data, fingerprints: [] });
+            setData({ ...data, fingerprints: [] });
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Warning);
+            Speech.speak('All fingerprints deleted.');
           }
         }
       }
     ]);
   };
 
-  const handleDeleteLabel = (labelToDelete: string) => {
-    Alert.alert(
-      `Delete '${labelToDelete}'?`,
-      `Are you sure you want to delete all fingerprints for ${labelToDelete}?`,
-      [
-        { text: 'Cancel', style: 'cancel' },
-        {
-          text: 'Delete',
-          style: 'destructive',
-          onPress: async () => {
-            if (data) {
-              const newData = {
-                ...data,
-                fingerprints: data.fingerprints.filter(
-                  (fp) => !(fp.venueId === data.activeVenueId && fp.label === labelToDelete)
-                )
-              };
-              await saveData(newData);
-              setData(newData);
-            }
+  const handleDeleteLabel = (lbl: string) => {
+    Speech.speak(`Delete ${lbl}?`);
+    Alert.alert(`Delete "${lbl}"?`, `Remove all ${lbl} fingerprints?`, [
+      { text: 'Cancel', style: 'cancel' },
+      {
+        text: 'Delete', style: 'destructive',
+        onPress: async () => {
+          if (data) {
+            const newData = {
+              ...data,
+              fingerprints: data.fingerprints.filter(
+                fp => !(fp.venueId === data.activeVenueId && fp.label === lbl)
+              )
+            };
+            await saveData(newData);
+            setData(newData);
+            Speech.speak(`${lbl} deleted.`);
           }
         }
-      ]
-    );
+      }
+    ]);
   };
 
-  const handleSaveApiKey = async (newKey: string) => {
-    if (data) {
-      const newData = { ...data, groqApiKey: newKey };
-      await saveData(newData);
-      setData(newData);
-    }
-  };
-
-  // NEW: Update Step Multiplier
   const handleUpdateMultiplier = async (change: number) => {
-    if (data) {
-      // Keep it between 0.5 and 2.0, rounded to 1 decimal
-      let newValue = Math.round((data.stepMultiplier + change) * 10) / 10;
-      if (newValue < 0.5) newValue = 0.5;
-      if (newValue > 2.0) newValue = 2.0;
-
-      const newData = { ...data, stepMultiplier: newValue };
-      await saveData(newData);
-      setData(newData);
-    }
+    if (!data) return;
+    let val = Math.round((data.stepMultiplier + change) * 10) / 10;
+    val = Math.max(0.5, Math.min(2.0, val));
+    const newData = { ...data, stepMultiplier: val };
+    await saveData(newData);
+    setData(newData);
+    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Light);
+    Speech.speak(`Step multiplier set to ${val}`);
   };
 
   if (!data) return <View style={styles.container} />;
 
-  const activeVenueFingerprints = data.fingerprints.filter(fp => fp.venueId === data.activeVenueId);
-  const labelCounts = activeVenueFingerprints.reduce((acc, curr) => {
-    acc[curr.label] = (acc[curr.label] || 0) + 1;
+  const activeFp = data.fingerprints.filter(fp => fp.venueId === data.activeVenueId);
+  const labelCounts = activeFp.reduce((acc, fp) => {
+    acc[fp.label] = (acc[fp.label] || 0) + 1;
     return acc;
   }, {} as Record<string, number>);
 
   return (
-    <ScrollView style={styles.container} contentContainerStyle={{ padding: 20 }}>
-      <Text style={styles.title}>Settings</Text>
+    <ScrollView style={styles.container} contentContainerStyle={styles.content}>
+      <Text style={styles.title}>SETTINGS</Text>
 
-      {/* NEW: Step Calibration Card */}
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Step Calibration</Text>
-        <Text style={styles.info}>Everyone's stride length is different. Adjust this multiplier so the app's directions match your physical body.</Text>
+      {/* Venue info */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>VENUE</Text>
+        <Text style={styles.cardInfo}>
+          {data.venues.find(v => v.id === data.activeVenueId)?.name ?? 'Unknown'}
+        </Text>
+        <Text style={styles.cardSub}>{activeFp.length} fingerprints collected</Text>
+      </View>
 
+      {/* Step calibration */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>STEP CALIBRATION</Text>
+        <Text style={styles.cardSub}>Adjust to match your walking stride</Text>
         <View style={styles.multiplierRow}>
-          <TouchableOpacity onPress={() => handleUpdateMultiplier(-0.1)} style={styles.multiplierBtn}>
-            <Text style={styles.multiplierBtnText}>-</Text>
+          <TouchableOpacity
+            style={styles.mulBtn}
+            onPress={() => handleUpdateMultiplier(-0.1)}
+            accessibilityLabel="Decrease step multiplier"
+          >
+            <Text style={styles.mulBtnText}>−</Text>
           </TouchableOpacity>
-
-          <Text style={styles.multiplierValue}>{data.stepMultiplier.toFixed(1)}x</Text>
-
-          <TouchableOpacity onPress={() => handleUpdateMultiplier(0.1)} style={styles.multiplierBtn}>
-            <Text style={styles.multiplierBtnText}>+</Text>
+          <Text style={styles.mulValue}>{data.stepMultiplier.toFixed(1)}×</Text>
+          <TouchableOpacity
+            style={styles.mulBtn}
+            onPress={() => handleUpdateMultiplier(0.1)}
+            accessibilityLabel="Increase step multiplier"
+          >
+            <Text style={styles.mulBtnText}>+</Text>
           </TouchableOpacity>
         </View>
-
-        <View style={styles.previewBox}>
-          <Text style={styles.previewText}>
-            Preview: A hallway mapped as 10 steps will be spoken as <Text style={styles.previewHighlight}>{Math.round(10 * data.stepMultiplier)} steps</Text>.
-          </Text>
-        </View>
+        <Text style={styles.mulPreview}>
+          10 mapped steps = {Math.round(10 * data.stepMultiplier)} spoken steps
+        </Text>
       </View>
 
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Current Venue</Text>
-        <Text style={styles.info}>ID: {data.activeVenueId}</Text>
-        <Text style={styles.info}>Name: {data.venues.find(v => v.id === data.activeVenueId)?.name || 'Unknown'}</Text>
-        <Text style={styles.info}>Total Fingerprints: {activeVenueFingerprints.length}</Text>
-      </View>
-
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>External Services</Text>
-        <Text style={styles.info}>Groq API Key (for turn-by-turn routing):</Text>
-        <TextInput
-          style={styles.keyInput}
-          placeholder="gsk_..."
-          placeholderTextColor="#888"
-          secureTextEntry={true}
-          value={data.groqApiKey || ''}
-          onChangeText={handleSaveApiKey}
-        />
-      </View>
-
-      <View style={styles.section}>
-        <Text style={styles.sectionTitle}>Manage Labels</Text>
+      {/* Manage labels */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>MANAGE LABELS</Text>
         {Object.entries(labelCounts).length === 0 ? (
-          <Text style={styles.info}>No fingerprints saved in this venue yet.</Text>
+          <Text style={styles.cardSub}>No fingerprints yet.</Text>
         ) : (
           Object.entries(labelCounts).map(([lbl, count]) => (
             <View key={lbl} style={styles.labelRow}>
               <View style={styles.labelInfo}>
-                <Text style={styles.labelText}>{lbl}</Text>
+                <Text style={styles.labelName}>{lbl}</Text>
                 <Text style={styles.labelCount}>{count} scans</Text>
               </View>
               <TouchableOpacity
-                style={styles.deleteLabelButton}
+                style={styles.deleteBtn}
                 onPress={() => handleDeleteLabel(lbl)}
+                accessibilityLabel={`Delete ${lbl}`}
               >
-                <Text style={styles.deleteLabelButtonText}>Delete</Text>
+                <Text style={styles.deleteBtnText}>DELETE</Text>
               </TouchableOpacity>
             </View>
           ))
         )}
       </View>
 
-      <TouchableOpacity style={styles.dangerButton} onPress={handleClearData}>
-        <Text style={styles.dangerButtonText}>Clear Venue Fingerprints</Text>
+      {/* API key */}
+      <View style={styles.card}>
+        <Text style={styles.cardTitle}>GROQ API KEY</Text>
+        <TextInput
+          style={styles.keyInput}
+          placeholder="gsk_..."
+          placeholderTextColor="#333"
+          secureTextEntry
+          value={data.groqApiKey ?? ''}
+          onChangeText={async (v) => {
+            const nd = { ...data, groqApiKey: v };
+            await saveData(nd);
+            setData(nd);
+          }}
+        />
+      </View>
+
+      {/* Danger zone */}
+      <TouchableOpacity
+        style={styles.dangerButton}
+        onPress={handleClearData}
+        accessibilityRole="button"
+        accessibilityLabel="Clear all fingerprints"
+      >
+        <Text style={styles.dangerButtonText}>⚠ CLEAR ALL FINGERPRINTS</Text>
       </TouchableOpacity>
     </ScrollView>
   );
 }
 
 const styles = StyleSheet.create({
-  container: { flex: 1, backgroundColor: '#121212' },
-  title: { fontSize: 28, fontWeight: 'bold', color: '#fff', marginBottom: 20, marginTop: 40 },
-  section: { backgroundColor: '#1e1e1e', padding: 20, borderRadius: 15, marginBottom: 20 },
-  sectionTitle: { color: '#fff', fontSize: 18, fontWeight: 'bold', marginBottom: 15 },
-  info: { color: '#ccc', fontSize: 16, marginBottom: 5 },
+  container: { flex: 1, backgroundColor: '#000000' },
+  content: { padding: 20, paddingBottom: 60 },
+  title: { color: '#00FF88', fontSize: 32, fontWeight: '900', letterSpacing: 6, marginTop: 40, marginBottom: 24 },
 
-  // New Styles for Step Calibration
-  multiplierRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', marginVertical: 20 },
-  multiplierBtn: { backgroundColor: '#333', width: 50, height: 50, borderRadius: 25, alignItems: 'center', justifyContent: 'center' },
-  multiplierBtnText: { color: '#fff', fontSize: 28, fontWeight: 'bold', lineHeight: 32 },
-  multiplierValue: { color: '#34C759', fontSize: 28, fontWeight: 'bold', marginHorizontal: 30, width: 60, textAlign: 'center' },
-  previewBox: { backgroundColor: '#2a2a2a', padding: 15, borderRadius: 10, marginTop: 5 },
-  previewText: { color: '#aaa', fontSize: 15, fontStyle: 'italic', textAlign: 'center' },
-  previewHighlight: { color: '#fff', fontWeight: 'bold' },
+  card: {
+    backgroundColor: '#0a0a0a', borderWidth: 1, borderColor: '#1a1a1a',
+    borderRadius: 12, padding: 20, marginBottom: 16,
+  },
+  cardTitle: { color: '#555', fontSize: 11, letterSpacing: 4, fontWeight: '700', marginBottom: 10 },
+  cardInfo: { color: '#FFFFFF', fontSize: 20, fontWeight: '700', marginBottom: 4 },
+  cardSub: { color: '#555', fontSize: 14 },
 
-  labelRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#2a2a2a', padding: 15, borderRadius: 10, marginBottom: 10 },
+  multiplierRow: {
+    flexDirection: 'row', alignItems: 'center',
+    justifyContent: 'center', marginVertical: 16,
+  },
+  mulBtn: {
+    width: 56, height: 56, borderRadius: 28,
+    backgroundColor: '#111', borderWidth: 1, borderColor: '#333',
+    alignItems: 'center', justifyContent: 'center',
+  },
+  mulBtnText: { color: '#FFFFFF', fontSize: 28, fontWeight: '300' },
+  mulValue: { color: '#00FF88', fontSize: 32, fontWeight: '900', marginHorizontal: 32 },
+  mulPreview: { color: '#555', fontSize: 13, textAlign: 'center', marginTop: 4 },
+
+  labelRow: {
+    flexDirection: 'row', alignItems: 'center',
+    backgroundColor: '#111', borderRadius: 10,
+    padding: 14, marginBottom: 8,
+  },
   labelInfo: { flex: 1 },
-  labelText: { color: '#fff', fontSize: 16, fontWeight: 'bold', marginBottom: 5 },
-  labelCount: { color: '#888', fontSize: 14 },
-  deleteLabelButton: { backgroundColor: '#ff3b30', paddingVertical: 8, paddingHorizontal: 15, borderRadius: 8 },
-  deleteLabelButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 14 },
+  labelName: { color: '#FFFFFF', fontSize: 16, fontWeight: '700' },
+  labelCount: { color: '#555', fontSize: 13, marginTop: 2 },
+  deleteBtn: {
+    backgroundColor: '#1a0000', borderWidth: 1, borderColor: '#FF3B30',
+    paddingVertical: 8, paddingHorizontal: 14, borderRadius: 8,
+  },
+  deleteBtnText: { color: '#FF3B30', fontWeight: '700', fontSize: 12, letterSpacing: 1 },
 
-  dangerButton: { backgroundColor: '#8b0000', padding: 15, borderRadius: 10, alignItems: 'center', marginTop: 10 },
-  dangerButtonText: { color: '#fff', fontSize: 16, fontWeight: 'bold' },
-  keyInput: { backgroundColor: '#2a2a2a', color: '#fff', padding: 15, borderRadius: 10, marginTop: 10, fontSize: 16 },
+  keyInput: {
+    backgroundColor: '#111', color: '#FFFFFF',
+    borderWidth: 1, borderColor: '#333',
+    padding: 16, borderRadius: 10, fontSize: 16, marginTop: 10,
+  },
+
+  dangerButton: {
+    backgroundColor: '#1a0000', borderWidth: 1, borderColor: '#FF3B30',
+    padding: 20, borderRadius: 12, alignItems: 'center', marginTop: 8,
+  },
+  dangerButtonText: { color: '#FF3B30', fontSize: 16, fontWeight: '900', letterSpacing: 2 },
 });

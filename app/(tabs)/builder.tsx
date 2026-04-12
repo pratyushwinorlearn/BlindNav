@@ -1,205 +1,307 @@
-import { getAvailableDestinations } from '@/src/pathfinding';
-import { downloadVenueFromCloud, Edge, fetchCloudVenues, loadData, publishVenueToCloud, saveData, StorageData } from '@/src/storage';
-import { useSensorFusion } from '@/src/useSensorFusion';
-import { useFocusEffect } from 'expo-router';
-import React, { useCallback, useState } from 'react';
-import { ActivityIndicator, Alert, ScrollView, StyleSheet, Text, TextInput, TouchableOpacity, View } from 'react-native';
+import {
+    CloudMap,
+    downloadVenueFromCloud,
+    fetchCloudVenues,
+    loadData,
+    publishVenueToCloud,
+    saveData, // <--- ADDED: We need this to save the cleaned data locally
+    StorageData,
+} from '@/src/storage';
+import * as Haptics from 'expo-haptics';
+import { useFocusEffect, useRouter } from 'expo-router';
+import * as Speech from 'expo-speech';
+import React, { useCallback, useRef, useState } from 'react';
+import {
+    ActivityIndicator,
+    Alert, PanResponder,
+    ScrollView,
+    StyleSheet,
+    Text,
+    TextInput,
+    TouchableOpacity,
+    View
+} from 'react-native';
+
+type Tab = 'publish' | 'browse';
 
 export default function BuilderScreen() {
+    const router = useRouter();
     const [data, setData] = useState<StorageData | null>(null);
-    const [fromNode, setFromNode] = useState<string | null>(null);
-    const [toNode, setToNode] = useState<string | null>(null);
-    const [steps, setSteps] = useState<string>('5');
+    const [activeTab, setActiveTab] = useState<Tab>('browse');
 
-    const { heading } = useSensorFusion();
-    const [lockedHeading, setLockedHeading] = useState<number | null>(null);
+    const [pubAuthor, setPubAuthor] = useState('');
+    const [publishingId, setPublishingId] = useState<string | null>(null);
 
-    // NEW: Cloud States
-    const [isPublishing, setIsPublishing] = useState(false);
-    const [isDownloading, setIsDownloading] = useState(false);
-    const [cloudMaps, setCloudMaps] = useState<any[]>([]);
+    const [cloudMaps, setCloudMaps] = useState<CloudMap[]>([]);
+    const [isLoadingCloud, setIsLoadingCloud] = useState(false);
+    const [downloadingId, setDownloadingId] = useState<string | null>(null);
+
+    const speak = (text: string) => {
+        Speech.stop();
+        Speech.speak(text, { rate: 1.1 });
+    };
 
     useFocusEffect(
         useCallback(() => {
             loadData().then(setData);
-            loadCloudMaps();
+            loadCloud();
+            setTimeout(() => {
+                speak('Cloud Hub. Browse community venues or publish your own maps.');
+            }, 500);
+            return () => Speech.stop();
         }, [])
     );
 
-    const loadCloudMaps = async () => {
+    const panResponder = useRef(
+        PanResponder.create({
+            onMoveShouldSetPanResponder: (evt, gestureState) => {
+                return Math.abs(gestureState.dx) > 30 || Math.abs(gestureState.dy) > 30;
+            },
+            onPanResponderRelease: (evt, gestureState) => {
+                const { dy } = gestureState;
+                if (dy < -50) {
+                    Haptics.impactAsync(Haptics.ImpactFeedbackStyle.Medium);
+                    router.navigate('/');
+                }
+            }
+        })
+    ).current;
+
+    const loadCloud = async () => {
+        setIsLoadingCloud(true);
         try {
             const maps = await fetchCloudVenues();
             setCloudMaps(maps);
         } catch (e) {
-            console.log("Could not load cloud maps yet.");
+            console.log('Cloud load failed:', e);
         }
+        setIsLoadingCloud(false);
     };
 
-    const availableNodes = data ? getAvailableDestinations(data.fingerprints, data.activeVenueId) : [];
-
-    const handleSaveEdge = async () => {
-        if (!data || !data.activeVenueId) return Alert.alert("Error", "No active venue.");
-        if (!fromNode || !toNode) return Alert.alert("Error", "Select both From and To rooms.");
-        if (fromNode === toNode) return Alert.alert("Error", "Cannot connect a room to itself.");
-        if (lockedHeading === null) return Alert.alert("Error", "Please lock in the compass heading.");
-
-        const newEdge: Edge = {
-            id: Date.now().toString(),
-            venueId: data.activeVenueId,
-            fromNodeLabel: fromNode,
-            toNodeLabel: toNode,
-            cost: parseInt(steps) || 5,
-            heading: lockedHeading
-        };
-
-        const newData = { ...data, edges: [...data.edges, newEdge] };
-        await saveData(newData);
-        setData(newData);
-
-        Alert.alert("Success!", `Path saved: ${fromNode} -> ${toNode} at ${lockedHeading}°`);
-        setToNode(null);
-        setLockedHeading(null);
-    };
-
-    const handlePublish = async () => {
-        if (!data?.activeVenueId) return;
-        setIsPublishing(true);
+    const handleDownload = async (map: CloudMap) => {
+        setDownloadingId(map.id);
+        speak(`Downloading ${map.name}`);
         try {
-            await publishVenueToCloud(data.activeVenueId);
-            Alert.alert("Success", "Your map is now live on the Cloud!");
-            loadCloudMaps();
-        } catch (e: any) {
-            Alert.alert("Publish Error", e.message);
-        }
-        setIsPublishing(false);
-    };
-
-    const handleDownload = async (cloudId: string, mapName: string) => {
-        setIsDownloading(true);
-        try {
-            await downloadVenueFromCloud(cloudId);
+            await downloadVenueFromCloud(map.id);
             const newData = await loadData();
             setData(newData);
-            Alert.alert("Downloaded!", `${mapName} has been downloaded and set as your active map.`);
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            speak(`${map.name} synced successfully. Check your Survey tab.`);
+            Alert.alert('Synced!', `${map.name} has been downloaded to your Venues list.`);
         } catch (e: any) {
-            Alert.alert("Download Error", e.message);
+            Alert.alert('Error', e.message);
         }
-        setIsDownloading(false);
+        setDownloadingId(null);
     };
 
-    if (!data) return <View style={styles.container}><Text style={styles.title}>Loading...</Text></View>;
+    const handlePublish = async (venueId: string, venueName: string) => {
+        setPublishingId(venueId);
+        speak(`Syncing ${venueName} to the cloud.`);
+
+        try {
+            // =========================================================================
+            // DATA SANITIZER PATCH: 
+            // Fixes the "Cannot read property 'trim' of undefined" error by cleaning 
+            // the local data before the publish script touches it!
+            // =========================================================================
+            if (data) {
+                const cleanedFingerprints = data.fingerprints.map(fp => ({
+                    ...fp,
+                    folder: fp.folder ? String(fp.folder).trim() : "",
+                    subFolder: fp.subFolder ? String(fp.subFolder).trim() : "",
+                    label: fp.label ? String(fp.label).trim() : ""
+                }));
+
+                const cleanedEdges = data.edges.map(e => ({
+                    ...e,
+                    fromNodeLabel: e.fromNodeLabel ? String(e.fromNodeLabel).trim() : "",
+                    toNodeLabel: e.toNodeLabel ? String(e.toNodeLabel).trim() : ""
+                }));
+
+                const cleanedData = {
+                    ...data,
+                    fingerprints: cleanedFingerprints,
+                    edges: cleanedEdges
+                };
+
+                await saveData(cleanedData);
+                setData(cleanedData); // Keep local state in sync
+            }
+            // =========================================================================
+
+            // Safely pass the author name to avoid undefined errors there too
+            const safeAuthor = pubAuthor && pubAuthor.trim() !== "" ? pubAuthor.trim() : "Community";
+
+            await publishVenueToCloud(venueId, safeAuthor);
+
+            const newData = await loadData(); // Refresh local state after Git Merge
+            setData(newData);
+            Haptics.notificationAsync(Haptics.NotificationFeedbackType.Success);
+            speak(`Sync complete.`);
+            Alert.alert('Published!', `${venueName} has been merged with the community cloud.`);
+            loadCloud();
+            setActiveTab('browse');
+
+        } catch (e: any) {
+            Alert.alert('Publish Error', e.message);
+            speak('Publish failed.');
+        }
+
+        setPublishingId(null);
+    };
+
+    if (!data) return <View style={styles.container}><ActivityIndicator color="#00FF88" style={{ marginTop: 80 }} /></View>;
+
+    // Filter out the 'default' placeholder
+    const localVenues = data.venues.filter(v => v.id !== 'default');
 
     return (
-        <ScrollView style={styles.container} contentContainerStyle={{ paddingBottom: 40 }} accessible={true}>
-            <Text style={styles.title} accessibilityRole="header">Map Builder</Text>
+        <View style={styles.container} {...panResponder.panHandlers}>
+            <ScrollView style={styles.scroll} contentContainerStyle={styles.content}>
+                <Text style={styles.title}>CLOUD HUB</Text>
 
-            {/* NEW: CLOUD DASHBOARD */}
-            <View style={styles.cloudCard}>
-                <Text style={styles.sectionHeader}>Cloud Community</Text>
-                <TouchableOpacity style={styles.publishBtn} onPress={handlePublish} disabled={isPublishing}>
-                    <Text style={styles.publishBtnText}>
-                        {isPublishing ? "Publishing..." : "⬆️ Publish Current Map to Cloud"}
-                    </Text>
-                </TouchableOpacity>
-
-                <Text style={styles.subText}>Download Public Maps:</Text>
-                {isDownloading && <ActivityIndicator color="#007AFF" />}
-                {cloudMaps.map(map => (
-                    <View key={map.id} style={styles.cloudMapRow}>
-                        <Text style={styles.cloudMapName}>{map.name}</Text>
-                        <TouchableOpacity style={styles.downloadBtn} onPress={() => handleDownload(map.id, map.name)}>
-                            <Text style={styles.downloadBtnText}>⬇️ Download</Text>
-                        </TouchableOpacity>
-                    </View>
-                ))}
-            </View>
-
-            <View style={styles.divider} />
-
-            <Text style={styles.subtitle}>Connect your surveyed rooms.</Text>
-
-            <Text style={styles.sectionHeader}>1. Standing In:</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.scrollRow}>
-                {availableNodes.map(node => (
-                    <TouchableOpacity key={`from-${node}`} style={[styles.pill, fromNode === node && styles.pillActive]} onPress={() => setFromNode(node)}>
-                        <Text style={styles.pillText}>{node}</Text>
+                <View style={styles.tabRow}>
+                    <TouchableOpacity style={[styles.tab, activeTab === 'browse' && styles.tabActive]} onPress={() => { setActiveTab('browse'); loadCloud(); }}>
+                        <Text style={[styles.tabText, activeTab === 'browse' && styles.tabTextActive]}>BROWSE VENUES</Text>
                     </TouchableOpacity>
-                ))}
-            </ScrollView>
-
-            <Text style={styles.sectionHeader}>2. Facing Towards:</Text>
-            <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.scrollRow}>
-                {availableNodes.map(node => (
-                    <TouchableOpacity key={`to-${node}`} style={[styles.pill, toNode === node && styles.pillActive]} onPress={() => setToNode(node)}>
-                        <Text style={styles.pillText}>{node}</Text>
+                    <TouchableOpacity style={[styles.tab, activeTab === 'publish' && styles.tabActive]} onPress={() => setActiveTab('publish')}>
+                        <Text style={[styles.tabText, activeTab === 'publish' && styles.tabTextActive]}>PUBLISH & SYNC</Text>
                     </TouchableOpacity>
-                ))}
-            </ScrollView>
-
-            <Text style={styles.sectionHeader}>3. Distance (Steps):</Text>
-            <TextInput
-                style={styles.input}
-                keyboardType="numeric"
-                value={steps}
-                onChangeText={setSteps}
-                placeholder="e.g. 5"
-                placeholderTextColor="#888"
-            />
-
-            <Text style={styles.sectionHeader}>4. Point Phone & Lock Heading:</Text>
-            <View style={styles.compassCard}>
-                <Text style={styles.compassLive}>Live: {heading}°</Text>
-                <TouchableOpacity style={styles.lockButton} onPress={() => setLockedHeading(heading)}>
-                    <Text style={styles.lockButtonText}>{lockedHeading !== null ? `Locked at ${lockedHeading}°` : 'Lock Current Heading'}</Text>
-                </TouchableOpacity>
-            </View>
-
-            <TouchableOpacity style={styles.saveButton} onPress={handleSaveEdge}>
-                <Text style={styles.saveButtonText}>Save Path to Memory</Text>
-            </TouchableOpacity>
-
-            <Text style={styles.sectionHeader}>Saved Paths ({data.edges.filter(e => e.venueId === data.activeVenueId).length}):</Text>
-            {data.edges.filter(e => e.venueId === data.activeVenueId).map(e => (
-                <View key={e.id} style={styles.savedEdgeRow}>
-                    <Text style={styles.savedEdgeText}>{e.fromNodeLabel} → {e.toNodeLabel} ({e.cost} steps @ {e.heading}°)</Text>
                 </View>
-            ))}
-        </ScrollView>
+
+                {/* ========================================== */}
+                {/* BROWSE TAB: DOWNLOAD COMMUNITY MAPS        */}
+                {/* ========================================== */}
+                {activeTab === 'browse' && (
+                    <View>
+                        <View style={styles.browseHeader}>
+                            <Text style={styles.sectionTitle}>GLOBAL VENUES</Text>
+                            <TouchableOpacity onPress={loadCloud} style={styles.refreshBtn}>
+                                <Text style={styles.refreshBtnText}>↻ REFRESH</Text>
+                            </TouchableOpacity>
+                        </View>
+
+                        {isLoadingCloud ? (
+                            <ActivityIndicator color="#00FF88" style={{ marginTop: 40 }} />
+                        ) : cloudMaps.length === 0 ? (
+                            <View style={styles.emptyState}><Text style={styles.emptyText}>No venues published yet.</Text></View>
+                        ) : (
+                            cloudMaps.map(map => (
+                                <View key={map.id} style={styles.listCard}>
+                                    <View style={styles.cardInfo}>
+                                        <Text style={styles.cardTitle}>{map.name}</Text>
+                                        <Text style={styles.cardSubtitle}>Last updated by: {map.created_by || 'Community'}</Text>
+                                    </View>
+                                    <TouchableOpacity
+                                        style={styles.actionBtnGreen}
+                                        onPress={() => handleDownload(map)}
+                                        disabled={downloadingId === map.id}
+                                    >
+                                        {downloadingId === map.id ? (
+                                            <ActivityIndicator color="#000" size="small" />
+                                        ) : (
+                                            <Text style={styles.actionBtnTextBlack}>⬇ GET</Text>
+                                        )}
+                                    </TouchableOpacity>
+                                </View>
+                            ))
+                        )}
+                    </View>
+                )}
+
+                {/* ========================================== */}
+                {/* PUBLISH TAB: UPLOAD LOCAL MAPS             */}
+                {/* ========================================== */}
+                {activeTab === 'publish' && (
+                    <View>
+                        <Text style={styles.sectionTitle}>YOUR DETAILS</Text>
+                        <Text style={styles.fieldLabel}>AUTHOR / TEAM NAME</Text>
+                        <TextInput
+                            style={styles.input}
+                            placeholder="e.g. Bennett Team O2 (Optional)"
+                            placeholderTextColor="#555"
+                            value={pubAuthor}
+                            onChangeText={setPubAuthor}
+                        />
+
+                        <View style={styles.divider} />
+
+                        <Text style={styles.sectionTitle}>LOCAL VENUES READY TO SYNC</Text>
+                        <Text style={styles.sectionSubtitle}>
+                            Publishing will merge your scanned rooms and paths into the global cloud map. No data is overwritten.
+                        </Text>
+
+                        {localVenues.length === 0 ? (
+                            <Text style={styles.emptyText}>You haven't created any venues in the Survey screen yet.</Text>
+                        ) : (
+                            localVenues.map(venue => {
+                                // Count actual rooms, excluding the structural directory ghosts
+                                const venueRooms = data.fingerprints.filter(fp => fp.venueId === venue.id && fp.label !== '__DIR__');
+                                return (
+                                    <View key={venue.id} style={styles.listCard}>
+                                        <View style={styles.cardInfo}>
+                                            <Text style={styles.cardTitle}>{venue.name}</Text>
+                                            <Text style={styles.cardSubtitle}>{venueRooms.length} locations scanned</Text>
+                                        </View>
+                                        <TouchableOpacity
+                                            style={[styles.actionBtnOutline, publishingId === venue.id && styles.actionBtnDisabled]}
+                                            onPress={() => handlePublish(venue.id, venue.name)}
+                                            disabled={publishingId !== null}
+                                        >
+                                            {publishingId === venue.id ? (
+                                                <ActivityIndicator color="#00FF88" size="small" />
+                                            ) : (
+                                                <Text style={styles.actionBtnTextGreen}>⬆ SYNC</Text>
+                                            )}
+                                        </TouchableOpacity>
+                                    </View>
+                                );
+                            })
+                        )}
+                    </View>
+                )}
+            </ScrollView>
+        </View>
     );
 }
 
 const styles = StyleSheet.create({
-    container: { flex: 1, backgroundColor: '#121212', padding: 20 },
-    title: { fontSize: 28, fontWeight: 'bold', color: '#fff', marginTop: 40, alignSelf: 'center', marginBottom: 10 },
-    subtitle: { color: '#aaa', alignSelf: 'center', marginBottom: 20 },
-    sectionHeader: { color: '#007AFF', fontSize: 18, fontWeight: 'bold', marginTop: 15, marginBottom: 10 },
+    container: { flex: 1, backgroundColor: '#000000' },
+    scroll: { flex: 1 },
+    content: { padding: 20, paddingBottom: 60 },
+    title: { color: '#00FF88', fontSize: 32, fontWeight: '900', letterSpacing: 6, marginTop: 40, marginBottom: 24, textAlign: 'center' },
 
-    // Cloud Styles
-    cloudCard: { backgroundColor: '#1e1e1e', padding: 15, borderRadius: 12, marginBottom: 10, borderColor: '#333', borderWidth: 1 },
-    publishBtn: { backgroundColor: '#5E5CE6', padding: 15, borderRadius: 10, alignItems: 'center', marginBottom: 15 },
-    publishBtnText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
-    subText: { color: '#aaa', fontSize: 14, marginBottom: 10 },
-    cloudMapRow: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', backgroundColor: '#2a2a2a', padding: 12, borderRadius: 8, marginBottom: 8 },
-    cloudMapName: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
-    downloadBtn: { backgroundColor: '#34C759', paddingVertical: 8, paddingHorizontal: 12, borderRadius: 8 },
-    downloadBtnText: { color: '#fff', fontWeight: 'bold' },
-    divider: { height: 1, backgroundColor: '#333', marginVertical: 20 },
+    tabRow: { flexDirection: 'row', backgroundColor: '#0a0a0a', borderRadius: 12, borderWidth: 1, borderColor: '#1a1a1a', marginBottom: 24, overflow: 'hidden' },
+    tab: { flex: 1, paddingVertical: 16, alignItems: 'center' },
+    tabActive: { backgroundColor: '#00FF88' },
+    tabText: { color: '#555', fontSize: 13, fontWeight: '700', letterSpacing: 3 },
+    tabTextActive: { color: '#000000' },
 
-    scrollRow: { flexDirection: 'row', marginBottom: 10 },
-    pill: { backgroundColor: '#333', paddingVertical: 10, paddingHorizontal: 15, borderRadius: 20, marginRight: 10, height: 40 },
-    pillActive: { backgroundColor: '#34C759' },
-    pillText: { color: '#fff', fontWeight: 'bold' },
+    browseHeader: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 16 },
+    sectionTitle: { color: '#00AA66', fontSize: 11, letterSpacing: 4, fontWeight: '700', marginBottom: 10 },
+    sectionSubtitle: { color: '#555', fontSize: 13, marginBottom: 20, lineHeight: 20 },
 
-    input: { backgroundColor: '#1e1e1e', color: '#fff', fontSize: 18, padding: 15, borderRadius: 10, borderWidth: 1, borderColor: '#333' },
+    refreshBtn: { backgroundColor: '#0a0a0a', borderWidth: 1, borderColor: '#1a1a1a', paddingVertical: 8, paddingHorizontal: 14, borderRadius: 8 },
+    refreshBtnText: { color: '#00FF88', fontSize: 12, fontWeight: '700', letterSpacing: 1 },
 
-    compassCard: { backgroundColor: '#1e1e1e', padding: 20, borderRadius: 10, alignItems: 'center', borderWidth: 1, borderColor: '#333' },
-    compassLive: { color: '#4CAF50', fontSize: 24, fontWeight: 'bold', marginBottom: 15 },
-    lockButton: { backgroundColor: '#ff9500', paddingVertical: 12, paddingHorizontal: 30, borderRadius: 10 },
-    lockButtonText: { color: '#fff', fontWeight: 'bold', fontSize: 16 },
+    emptyState: { alignItems: 'center', paddingVertical: 40 },
+    emptyText: { color: '#555', fontSize: 14, fontWeight: '600', fontStyle: 'italic' },
 
-    saveButton: { backgroundColor: '#007AFF', padding: 18, borderRadius: 10, alignItems: 'center', marginTop: 40, marginBottom: 30 },
-    saveButtonText: { color: '#fff', fontSize: 18, fontWeight: 'bold' },
+    // Card Layout
+    listCard: { flexDirection: 'row', alignItems: 'center', backgroundColor: '#0a0a0a', borderWidth: 1, borderColor: '#1a1a1a', borderRadius: 12, padding: 16, marginBottom: 12 },
+    cardInfo: { flex: 1 },
+    cardTitle: { color: '#FFFFFF', fontSize: 18, fontWeight: '700', marginBottom: 4 },
+    cardSubtitle: { color: '#666', fontSize: 12 },
 
-    savedEdgeRow: { backgroundColor: '#1e1e1e', padding: 12, borderRadius: 8, marginBottom: 8 },
-    savedEdgeText: { color: '#bbb', fontSize: 14 }
+    actionBtnGreen: { backgroundColor: '#00FF88', paddingVertical: 10, paddingHorizontal: 16, borderRadius: 8, minWidth: 80, alignItems: 'center' },
+    actionBtnTextBlack: { color: '#000000', fontWeight: '900', fontSize: 12, letterSpacing: 1 },
+
+    actionBtnOutline: { backgroundColor: '#001a0d', borderWidth: 1, borderColor: '#00FF88', paddingVertical: 10, paddingHorizontal: 16, borderRadius: 8, minWidth: 80, alignItems: 'center' },
+    actionBtnDisabled: { borderColor: '#333', backgroundColor: '#111' },
+    actionBtnTextGreen: { color: '#00FF88', fontWeight: '900', fontSize: 12, letterSpacing: 1 },
+
+    fieldLabel: { color: '#555', fontSize: 11, letterSpacing: 3, fontWeight: '700', marginTop: 20, marginBottom: 8 },
+    input: { backgroundColor: '#0a0a0a', color: '#FFFFFF', borderWidth: 1, borderColor: '#1a1a1a', padding: 18, borderRadius: 12, fontSize: 16, fontWeight: '500' },
+
+    divider: { height: 1, backgroundColor: '#111', marginVertical: 32 },
 });

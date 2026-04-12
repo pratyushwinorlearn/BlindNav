@@ -1,66 +1,77 @@
-import { Magnetometer, Pedometer } from 'expo-sensors';
-import { useEffect, useState } from 'react';
+import { Accelerometer, Magnetometer } from 'expo-sensors';
+import { useEffect, useRef, useState } from 'react';
 
-export const useSensorFusion = () => {
-    const [heading, setHeading] = useState<number>(0);
-    const [steps, setSteps] = useState<number>(0);
-    const [isPedometerAvailable, setIsPedometerAvailable] = useState<boolean>(false);
+export function useSensorFusion() {
+    const [heading, setHeading] = useState(0);
+
+    // NEW: This freezes when you stop walking!
+    const [walkingHeading, setWalkingHeading] = useState(0);
+
+    const [steps, setSteps] = useState(0);
+    const [direction, setDirection] = useState('N');
+
+    const lastStepTime = useRef(0);
+    const headingBuffer = useRef<number[]>([]);
 
     useEffect(() => {
-        let magSubscription: any;
-        let stepSubscription: any;
+        Magnetometer.setUpdateInterval(100);
+        const magSub = Magnetometer.addListener((data) => {
+            // Calculate basic compass heading
+            let angle = Math.atan2(data.y, data.x) * (180 / Math.PI);
 
-        const startSensors = async () => {
-            // 1. Setup the Compass (Magnetometer)
-            // We set the update interval to 500ms so it doesn't drain the battery or jitter too much
-            Magnetometer.setUpdateInterval(500);
-            magSubscription = Magnetometer.addListener((data) => {
-                let { x, y } = data;
-                // Calculate the angle in degrees (0 to 360)
-                let angle = Math.atan2(y, x) * (180 / Math.PI);
-                if (angle < 0) {
-                    angle = angle + 360;
-                }
-                setHeading(Math.round(angle));
-            });
+            // Adjust for phone holding position (usually needs a -90 offset depending on device)
+            angle -= 90;
+            if (angle < 0) angle += 360;
 
-            // 2. Setup the Step Counter (Pedometer)
-            const isAvailable = await Pedometer.isAvailableAsync();
-            setIsPedometerAvailable(isAvailable);
+            const roundedAngle = Math.round(angle);
+            setHeading(roundedAngle);
 
-            if (isAvailable) {
-                // We need to ask the user for physical activity permissions on Android
-                const { status } = await Pedometer.requestPermissionsAsync();
-                if (status === 'granted') {
-                    stepSubscription = Pedometer.watchStepCount((result) => {
-                        setSteps(result.steps);
-                    });
+            // Maintain a sliding window of the last 10 compass readings (~1 second)
+            headingBuffer.current.push(angle);
+            if (headingBuffer.current.length > 10) headingBuffer.current.shift();
+
+            // Simple Cardinal Direction
+            if (roundedAngle >= 315 || roundedAngle < 45) setDirection('N');
+            else if (roundedAngle >= 45 && roundedAngle < 135) setDirection('E');
+            else if (roundedAngle >= 135 && roundedAngle < 225) setDirection('S');
+            else setDirection('W');
+        });
+
+        // Step Detection & Movement Locking
+        Accelerometer.setUpdateInterval(100);
+        const accSub = Accelerometer.addListener((data) => {
+            // Calculate total acceleration force (Gravity is normally ~1.0)
+            const force = Math.sqrt(data.x * data.x + data.y * data.y + data.z * data.z);
+
+            if (force > 1.2) { // Basic step impact threshold
+                const now = Date.now();
+                if (now - lastStepTime.current > 300) { // Debounce to prevent double-counting steps
+                    setSteps((s) => s + 1);
+                    lastStepTime.current = now;
+
+                    // THE MAGIC: When a step happens, lock in the corridor's direction!
+                    if (headingBuffer.current.length > 0) {
+                        // We use Vector Averaging to prevent math bugs when crossing North (359° and 1°)
+                        let sumX = 0, sumY = 0;
+                        headingBuffer.current.forEach(h => {
+                            sumX += Math.cos(h * Math.PI / 180);
+                            sumY += Math.sin(h * Math.PI / 180);
+                        });
+
+                        let avgHeading = Math.atan2(sumY, sumX) * (180 / Math.PI);
+                        if (avgHeading < 0) avgHeading += 360;
+
+                        setWalkingHeading(Math.round(avgHeading));
+                    }
                 }
             }
-        };
+        });
 
-        startSensors();
-
-        // Cleanup function when the component unmounts
         return () => {
-            if (magSubscription) magSubscription.remove();
-            if (stepSubscription) stepSubscription.remove();
+            magSub.remove();
+            accSub.remove();
         };
     }, []);
 
-    // Helper function to turn degrees into plain English for a blind user
-    const getDirectionText = (degrees: number): string => {
-        if (degrees >= 315 || degrees < 45) return 'North';
-        if (degrees >= 45 && degrees < 135) return 'East';
-        if (degrees >= 135 && degrees < 225) return 'South';
-        if (degrees >= 225 && degrees < 315) return 'West';
-        return 'Unknown';
-    };
-
-    return {
-        heading,
-        direction: getDirectionText(heading),
-        steps,
-        isPedometerAvailable
-    };
-};
+    return { heading, walkingHeading, direction, steps };
+}

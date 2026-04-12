@@ -1,13 +1,13 @@
 {
   "expo": {
-    "name": "BlindNavApp",
+    "name": "WalkAble",
     "slug": "BlindNavApp",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "blindnavapp",
     "userInterfaceStyle": "automatic",
-    "newArchEnabled": false,
+    "newArchEnabled": true,
     "ios": {
       "supportsTablet": true
     },
@@ -28,9 +28,26 @@
         "CHANGE_NETWORK_STATE",
         "ACTIVITY_RECOGNITION",
         "RECORD_AUDIO",
-        "CAMERA"
+        "CAMERA",
+        "BIND_ACCESSIBILITY_SERVICE"
       ],
-      "package": "com.anonymous.BlindNavApp"
+      "package": "com.anonymous.BlindNavApp",
+      "intentFilters": [
+        {
+          "action": "android.intent.action.VIEW",
+          "autoVerify": true,
+          "data": [
+            {
+              "scheme": "blindnavapp",
+              "host": "wake"
+            }
+          ],
+          "category": [
+            "android.intent.category.DEFAULT",
+            "android.intent.category.BROWSABLE"
+          ]
+        }
+      ]
     },
     "web": {
       "output": "static",
@@ -63,7 +80,7 @@
       [
         "react-native-vision-camera",
         {
-          "cameraPermissionText": "Allow BlindNavApp to use the camera to detect obstacles."
+          "cameraPermissionText": "Allow WalkAble to use the camera to detect obstacles ahead."
         }
       ]
     ],

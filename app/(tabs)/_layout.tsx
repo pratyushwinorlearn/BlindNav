@@ -1,53 +1,28 @@
 import { Tabs } from 'expo-router';
 import React from 'react';
 
-import { HapticTab } from '@/components/haptic-tab';
-import { IconSymbol } from '@/components/ui/icon-symbol';
-import { Colors } from '@/constants/theme';
-import { useColorScheme } from '@/hooks/use-color-scheme';
-
 export default function TabLayout() {
-  const colorScheme = useColorScheme();
-
   return (
     <Tabs
       screenOptions={{
-        tabBarActiveTintColor: Colors[colorScheme ?? 'light'].tint,
         headerShown: false,
-        tabBarButton: HapticTab,
+        // THE NUKE: Force it to be invisible, 0 height, and pushed off the bottom of the screen
         tabBarStyle: {
-          backgroundColor: '#121212',
-          borderTopColor: '#333',
+          display: 'none',
+          height: 0,
+          position: 'absolute',
+          bottom: -100,
+          borderTopWidth: 0,
+          opacity: 0
         },
-      }}>
-      <Tabs.Screen
-        name="index"
-        options={{
-          title: 'Survey',
-          tabBarIcon: ({ color }) => <IconSymbol size={28} name="map.fill" color={color} />,
-        }}
-      />
-      <Tabs.Screen
-        name="train"
-        options={{
-          title: 'Train',
-          tabBarIcon: ({ color }) => <IconSymbol size={28} name="brain.head.profile" color={color} />,
-        }}
-      />
-      <Tabs.Screen
-        name="navigate"
-        options={{
-          title: 'Navigate',
-          tabBarIcon: ({ color }) => <IconSymbol size={28} name="location.fill" color={color} />,
-        }}
-      />
-      <Tabs.Screen
-        name="settings"
-        options={{
-          title: 'Settings',
-          tabBarIcon: ({ color }) => <IconSymbol size={28} name="gearshape.fill" color={color} />,
-        }}
-      />
+      }}
+    >
+      <Tabs.Screen name="index" options={{ title: 'Hub' }} />
+      <Tabs.Screen name="survey" options={{ title: 'Survey' }} />
+      <Tabs.Screen name="train" options={{ title: 'Train' }} />
+      <Tabs.Screen name="navigate" options={{ title: 'Navigate' }} />
+      <Tabs.Screen name="builder" options={{ title: 'Builder' }} />
+      <Tabs.Screen name="settings" options={{ title: 'Settings' }} />
     </Tabs>
   );
 }
