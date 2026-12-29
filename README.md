@@ -20,4 +20,6 @@ BlindNav operates without relying on GPS, which frequently fails indoors. Instea
 ### Steps
 1. Clone the repository:
    ```bash
-   git clone [https://github.com/your-username/blindnav.git](https://github.com/pratyushwinorlearn/BlindNav.git)
+   git clone https://github.com/pratyushwinorlearn/BlindNav.git
+   cd BlindNav
+   ```
